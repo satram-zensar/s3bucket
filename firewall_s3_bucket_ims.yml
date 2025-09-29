@@ -1,0 +1,150 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Creates s3 buckets for the Network Firewall Logs. Firewall Logs bucket will be encrypted with KMS key.
+  
+Parameters:
+  FirewallS3name:
+    Type: String
+    Description: S3 Bucket name for Firewall
+    Default: firewall-prd-logging
+
+  ServerLogBucket:
+    Type: String
+    Description: ServerAccess Log Bucket
+    Default: aws-controltower-s3-access-logs-816069122659-eu-west-1
+
+Resources:
+  FirewallKMSKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: KMS key for Firewall S3 bucket encryption
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: AllowRootAccount
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          - Sid: AllowFirewallToEncryptFindings
+            Effect: Allow
+            Principal:
+              Service: "delivery.logs.amazonaws.com"
+            Action: kms:GenerateDataKey
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:SourceAccount: "119810927880"
+          - Sid: AllowS3touseKMSKey
+            Effect: Allow
+            Principal:
+              Service: s3.amazonaws.com
+            Action:
+              - kms:GenerateDataKey
+              - kms:Decrypt
+            Resource: "*"
+            Condition:
+              StringEquals:
+                aws:SourceAccount: "119810927880"
+
+  GuardDutyKMSAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: alias/firewall-s3-key
+      TargetKeyId: !Ref FirewallKMSKey
+ 
+  Firewallbucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      BucketName: !Ref FirewallS3name
+      VersioningConfiguration:
+        Status: Enabled
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: aws:kms
+              KMSMasterKeyID: !GetAtt FirewallKMSKey.Arn
+      LoggingConfiguration:
+        DestinationBucketName: !Ref ServerLogBucket
+        LogFilePrefix: firewall-logs
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      LifecycleConfiguration:
+        Rules:
+          - Id: "RetentionRule"
+            Status: Enabled
+            Prefix: ""            
+            Transitions:
+              - TransitionInDays: 30
+                StorageClass: STANDARD_IA
+              - TransitionInDays: 60
+                StorageClass: DEEP_ARCHIVE
+            NoncurrentVersionTransitions:
+              - TransitionInDays: 30
+                StorageClass: STANDARD_IA
+              - TransitionInDays: 60
+                StorageClass: DEEP_ARCHIVE
+  Bucket1Policy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref FirewallS3name
+      PolicyDocument:
+        Fn::Sub: 
+        - |
+          {
+            "Version": "2012-10-17",
+            "Statement": [
+              {
+                "Sid": "AllowSSLRequestsOnly",
+                "Effect": "Deny",
+                "Principal": "*",
+                "Action": "s3:*",
+                "Resource": [
+                  "arn:aws:s3:::${BucketName}/*",
+                  "arn:aws:s3:::${BucketName}"
+                  ],
+                "Condition": {
+                  "Bool": {
+                    "aws:SecureTransport": "false"
+                  }
+                }
+              },
+              {
+                "Sid": "AWSLogDeliveryWrite",
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "delivery.logs.amazonaws.com"
+                },
+                "Action": "s3:PutObject",
+                "Resource": "arn:aws:s3:::${BucketName}/*",
+                "Condition": {
+                  "StringEquals": {
+                    "s3:x-amz-acl": "bucket-owner-full-control",
+                    "aws:SourceAccount": "119810927880"
+                  }
+                }
+              },
+              {
+                "Sid": "AWSLogDeliveryAclCheck",
+                "Effect": "Allow",
+                "Principal": {
+                  "Service": "delivery.logs.amazonaws.com"
+                },
+                "Action": "s3:GetBucketAcl",
+                "Resource": "arn:aws:s3:::${BucketName}",
+                "Condition": {
+                  "StringEquals": {
+                    "aws:SourceAccount": "119810927880"
+                  }
+                }
+              }
+            ]
+          }
+        - {
+            BucketName: !Ref FirewallS3name,
+            KMSKeyArn: !GetAtt FirewallKMSKey.Arn
+          }
